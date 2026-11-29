@@ -241,7 +241,6 @@ HTML_CONTENT = """
                 </div>
             </div>
 
-            <!-- Trading Signals Grid -->
             <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
                 <div class="glass-card rounded-2xl p-8 text-center stat-card">
                     <h3 class="text-gray-400 text-sm uppercase mb-4">Trading Signal (English)</h3>
@@ -341,7 +340,10 @@ HTML_CONTENT = """
         function selectCoin(id, name, symbol, price, marketCap) {
             document.getElementById('coinInput').value = name;
             document.getElementById('dropdown').style.display = 'none';
+            
+            // ✅ ذخیره ID جدید و توقف آپدیت قبلی
             selectedCoinId = id;
+            if (priceUpdateInterval) clearInterval(priceUpdateInterval);
             
             document.getElementById('emptyState').classList.add('hidden');
             document.getElementById('dashboard').classList.remove('hidden');
@@ -374,7 +376,6 @@ HTML_CONTENT = """
                     document.getElementById('signalEn').className = `text-4xl font-bold mb-2 ${signalClass}`;
                     document.getElementById('signalFa').className = `text-4xl font-bold mb-2 ${signalClass}`;
                     
-                    // ✅ نمایش RSI
                     if (data.rsi) {
                         document.getElementById('rsiValue').innerText = data.rsi.toFixed(2);
                         
@@ -416,38 +417,13 @@ HTML_CONTENT = """
                 },
                 crosshair: {
                     mode: LightweightCharts.CrosshairMode.Normal,
-                    vertLine: {
-                        width: 1,
-                        color: 'rgba(0, 255, 255, 0.5)',
-                        style: 3,
-                    },
-                    horzLine: {
-                        width: 1,
-                        color: 'rgba(0, 255, 255, 0.5)',
-                        style: 3,
-                    },
+                    vertLine: { width: 1, color: 'rgba(0, 255, 255, 0.5)', style: 3 },
+                    horzLine: { width: 1, color: 'rgba(0, 255, 255, 0.5)', style: 3 },
                 },
-                rightPriceScale: {
-                    borderColor: 'rgba(0, 255, 255, 0.3)',
-                },
-                timeScale: {
-                    borderColor: 'rgba(0, 255, 255, 0.3)',
-                    timeVisible: true,
-                    secondsVisible: false,
-                },
-                handleScroll: {
-                    vertTouchDrag: false,
-                    mouseWheel: true,
-                    pressedMouseMove: true,
-                },
-                handleScale: {
-                    axisPressedMouseMove: {
-                        time: true,
-                        price: true,
-                    },
-                    mouseWheel: true,
-                    pinch: true,
-                },
+                rightPriceScale: { borderColor: 'rgba(0, 255, 255, 0.3)' },
+                timeScale: { borderColor: 'rgba(0, 255, 255, 0.3)', timeVisible: true, secondsVisible: false },
+                handleScroll: { vertTouchDrag: false, mouseWheel: true, pressedMouseMove: true },
+                handleScale: { axisPressedMouseMove: { time: true, price: true }, mouseWheel: true, pinch: true },
             });
             
             lineSeries = chart.addLineSeries({
@@ -472,28 +448,39 @@ HTML_CONTENT = """
             if (selectedCoinId) loadChartData(selectedCoinId, days);
         }
 
+        // ✅ تابع آپدیت زنده (اصلاح شده)
         async function startLiveUpdates(coinId) {
+            // ✅ اطمینان از پاکسازی تایمر قبلی
             if (priceUpdateInterval) clearInterval(priceUpdateInterval);
+            
+            // ✅ اضافه کردن timestamp برای جلوگیری از کش مرورگر
             priceUpdateInterval = setInterval(async () => {
                 try {
-                    const response = await fetch(`/api/price/${coinId}`);
+                    const response = await fetch(`/api/price/${coinId}?t=${new Date().getTime()}`);
                     const data = await response.json();
+                    
                     if (data.status === 'success') {
                         const priceEl = document.getElementById('priceDisplay');
                         const oldPrice = parseFloat(priceEl.innerText.replace(/[$,]/g, ''));
                         const newPrice = data.price;
-                        priceEl.innerText = `$${newPrice.toLocaleString()}`;
-                        const change = ((newPrice - oldPrice) / oldPrice * 100).toFixed(2);
-                        const changeEl = document.getElementById('priceChange');
-                        if (change > 0) {
-                            changeEl.innerText = `▲ +${change}%`;
-                            changeEl.className = 'text-lg font-semibold mt-3 price-up';
-                        } else if (change < 0) {
-                            changeEl.innerText = `▼ ${change}%`;
-                            changeEl.className = 'text-lg font-semibold mt-3 price-down';
+                        
+                        if (oldPrice !== newPrice) {
+                            priceEl.innerText = `$${newPrice.toLocaleString()}`;
+                            const change = ((newPrice - oldPrice) / oldPrice * 100).toFixed(2);
+                            const changeEl = document.getElementById('priceChange');
+                            
+                            if (change > 0) {
+                                changeEl.innerText = `▲ +${change}%`;
+                                changeEl.className = 'text-lg font-semibold mt-3 price-up';
+                            } else if (change < 0) {
+                                changeEl.innerText = `▼ ${change}%`;
+                                changeEl.className = 'text-lg font-semibold mt-3 price-down';
+                            }
                         }
                     }
-                } catch (error) { console.error("Failed to update price:", error); }
+                } catch (error) { 
+                    console.error("Failed to update price:", error); 
+                }
             }, 5000);
         }
     </script>
@@ -538,11 +525,9 @@ async def get_chart_data(symbol: str, days: int = 7):
         if df.empty or len(df) < days * 24:
             df = generate_sample_data(symbol, days)
         
-        # ✅ استفاده از analyzer جدید با RSI
         analyzer = CryptoAnalyzer(short_window=7, long_window=14, rsi_period=14)
         analyzed_df, signal = analyzer.analyze(df)
         
-        # ✅ ساخت chart data
         chart_data = []
         for i, row in df.iterrows():
             price = row['price']
@@ -563,7 +548,6 @@ async def get_chart_data(symbol: str, days: int = 7):
         
         recent_data = df.tail(24) if len(df) >= 24 else df
         
-        # ✅ استفاده از signal جدید (با RSI و confidence واقعی)
         return {
             "status": "success", 
             "symbol": symbol.upper(),
@@ -593,13 +577,27 @@ def generate_sample_data(symbol: str, days: int) -> pd.DataFrame:
         prices.append(current_price)
     return pd.DataFrame({'date': dates, 'price': prices})
 
+# ✅ Endpoint قیمت لحظه‌ای (اصلاح شده)
 @app.get("/api/price/{symbol}")
 async def get_live_price(symbol: str):
     try:
-        scraper = CryptoScraper(cache_dir="data", cache_hours=0.1)
-        current_data = scraper.get_current_price(symbol)
-        return {"status": "success", "price": current_data.get("price"), "currency": current_data.get("currency")}
+        # ✅ تبدیل به lowercase برای مطابقت با CoinGecko
+        symbol_lower = symbol.lower()
+        scraper = CryptoScraper(cache_dir="data", cache_hours=0.08)
+        current_data = scraper.get_current_price(symbol_lower)
+        
+        if current_data.get("price") is None:
+            raise HTTPException(status_code=404, detail=f"Price not found for {symbol}")
+            
+        return {
+            "status": "success", 
+            "price": current_data.get("price"), 
+            "currency": current_data.get("currency", "USD")
+        }
+    except HTTPException:
+        raise
     except Exception as e:
+        print(f"[ERROR] Price fetch failed for {symbol}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 def get_persian_recommendation(signal: str) -> str:
