@@ -12,28 +12,12 @@ class CryptoAnalyzer:
     """Analyzes cryptocurrency price data and generates trading signals."""
     
     def __init__(self, short_window: int = 7, long_window: int = 14, rsi_period: int = 14):
-        """
-        Initialize analyzer with moving average windows and RSI period.
-        
-        Args:
-            short_window: Short-term moving average period (days)
-            long_window: Long-term moving average period (days)
-            rsi_period: RSI calculation period (standard: 14)
-        """
         self.short_window = short_window
         self.long_window = long_window
         self.rsi_period = rsi_period
     
     def calculate_moving_averages(self, df: pd.DataFrame) -> pd.DataFrame:
-        """
-        Calculates short and long-term moving averages.
-        
-        Args:
-            df: DataFrame with 'date' and 'price' columns
-            
-        Returns:
-            DataFrame with added MA columns
-        """
+        """Calculates short and long-term moving averages."""
         if df.empty:
             return df
         
@@ -44,22 +28,11 @@ class CryptoAnalyzer:
         return df
     
     def calculate_rsi(self, df: pd.DataFrame) -> pd.DataFrame:
-        """
-        Calculates Relative Strength Index (RSI).
-        
-        RSI Logic:
-        - RSI < 30: Oversold (potential BUY)
-        - RSI > 70: Overbought (potential SELL)
-        - RSI 30-70: Neutral
-        
-        Args:
-            df: DataFrame with 'price' column
-            
-        Returns:
-            DataFrame with added 'RSI' column
-        """
+        """Calculates Relative Strength Index (RSI)."""
         if df.empty or len(df) < self.rsi_period + 1:
-            df['RSI'] = np.nan
+            df = df.copy() if not df.empty else df
+            if not df.empty:
+                df['RSI'] = np.nan
             return df
         
         df = df.copy()
@@ -71,7 +44,8 @@ class CryptoAnalyzer:
         avg_gain = gain.rolling(window=self.rsi_period).mean()
         avg_loss = loss.rolling(window=self.rsi_period).mean()
         
-        rs = avg_gain / avg_loss
+        # ✅ جلوگیری از تقسیم بر صفر
+        rs = avg_gain / avg_loss.replace(0, np.nan)
         df['RSI'] = 100 - (100 / (1 + rs))
         
         return df
@@ -80,29 +54,19 @@ class CryptoAnalyzer:
         """
         Calculates MACD (Moving Average Convergence Divergence).
         
-        MACD Logic:
-        - MACD Line = EMA(12) - EMA(26)
-        - Signal Line = EMA(9) of MACD Line
-        - Histogram = MACD Line - Signal Line
-        
-        Signal:
-        - MACD > Signal: Bullish
-        - MACD < Signal: Bearish
-        - Crossover: Strong signal
-        
-        Args:
-            df: DataFrame with 'price' column
-            
-        Returns:
-            DataFrame with added MACD columns
+        MACD Line = EMA(12) - EMA(26)
+        Signal Line = EMA(9) of MACD Line
+        Histogram = MACD Line - Signal Line
         """
-        if df.empty or len(df) < 26:
-            df['MACD'] = np.nan
-            df['MACD_Signal'] = np.nan
-            df['MACD_Histogram'] = np.nan
-            return df
+        df = df.copy() if not df.empty else df
         
-        df = df.copy()
+        # ✅ اگر داده کم بود، با 0 پر کن (نه NaN)
+        if df.empty or len(df) < 26:
+            if not df.empty:
+                df['MACD'] = 0.0
+                df['MACD_Signal'] = 0.0
+                df['MACD_Histogram'] = 0.0
+            return df
         
         # Calculate EMAs
         ema_12 = df['price'].ewm(span=12, adjust=False).mean()
@@ -117,24 +81,23 @@ class CryptoAnalyzer:
         # Histogram
         df['MACD_Histogram'] = df['MACD'] - df['MACD_Signal']
         
+        # ✅ پر کردن NaN های اولیه با 0
+        df['MACD'] = df['MACD'].fillna(0.0)
+        df['MACD_Signal'] = df['MACD_Signal'].fillna(0.0)
+        df['MACD_Histogram'] = df['MACD_Histogram'].fillna(0.0)
+        
         return df
     
     def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
         """
         Generates trading signals based on MA crossover + RSI + MACD.
         
-        Signal Logic (3 indicators):
-        - STRONG_BUY: All 3 bullish (MA + RSI<30 + MACD)
-        - STRONG_SELL: All 3 bearish (MA + RSI>70 + MACD)
+        Signal Logic:
+        - STRONG_BUY: All 3 bullish
+        - STRONG_SELL: All 3 bearish
         - BUY: 2 out of 3 bullish
         - SELL: 2 out of 3 bearish
         - HOLD: Mixed signals
-        
-        Args:
-            df: DataFrame with MA, RSI, and MACD columns
-            
-        Returns:
-            DataFrame with added 'signal' column
         """
         if df.empty or 'MA_short' not in df.columns:
             return df
@@ -142,113 +105,139 @@ class CryptoAnalyzer:
         df = df.copy()
         df['signal'] = 'HOLD'
         
-        # Detect MA crossover (not just MA_short > MA_long)
+        # ✅ اطمینان از وجود ستون‌های MACD
+        if 'MACD' not in df.columns:
+            df['MACD'] = 0.0
+        if 'MACD_Signal' not in df.columns:
+            df['MACD_Signal'] = 0.0
+        if 'MACD_Histogram' not in df.columns:
+            df['MACD_Histogram'] = 0.0
+        if 'RSI' not in df.columns:
+            df['RSI'] = 50.0
+        
+        # Detect MA crossover
         df['MA_crossover'] = False
         for i in range(1, len(df)):
-            if pd.notna(df['MA_short'].iloc[i]) and pd.notna(df['MA_short'].iloc[i-1]):
-                # Crossover: short MA crossed above long MA
-                if df['MA_short'].iloc[i-1] <= df['MA_long'].iloc[i-1] and \
-                   df['MA_short'].iloc[i] > df['MA_long'].iloc[i]:
-                    df.loc[df.index[i], 'MA_crossover'] = True
-                # Crossunder: short MA crossed below long MA
-                elif df['MA_short'].iloc[i-1] >= df['MA_long'].iloc[i-1] and \
-                     df['MA_short'].iloc[i] < df['MA_long'].iloc[i]:
-                    df.loc[df.index[i], 'MA_crossover'] = True
+            try:
+                ma_short_curr = df['MA_short'].iloc[i]
+                ma_short_prev = df['MA_short'].iloc[i-1]
+                ma_long_curr = df['MA_long'].iloc[i]
+                ma_long_prev = df['MA_long'].iloc[i-1]
+                
+                if pd.notna(ma_short_curr) and pd.notna(ma_short_prev):
+                    if ma_short_prev <= ma_long_prev and ma_short_curr > ma_long_curr:
+                        df.loc[df.index[i], 'MA_crossover'] = True
+                    elif ma_short_prev >= ma_long_prev and ma_short_curr < ma_long_curr:
+                        df.loc[df.index[i], 'MA_crossover'] = True
+            except (IndexError, KeyError):
+                pass
         
         # Generate signals based on 3 indicators
         for i in range(len(df)):
-            if pd.isna(df['MA_short'].iloc[i]) or pd.isna(df['MA_long'].iloc[i]):
-                df.loc[df.index[i], 'signal'] = 'HOLD'
-                continue
-            
-            # Indicator 1: MA
-            ma_bullish = df['MA_short'].iloc[i] > df['MA_long'].iloc[i]
-            
-            # Indicator 2: RSI
-            rsi = df['RSI'].iloc[i] if pd.notna(df['RSI'].iloc[i]) else 50
-            rsi_bullish = rsi < 30
-            rsi_bearish = rsi > 70
-            
-            # Indicator 3: MACD
-            macd_bullish = False
-            macd_bearish = False
-            if pd.notna(df.get('MACD', pd.Series([np.nan])[0])) and \
-               pd.notna(df.get('MACD_Signal', pd.Series([np.nan])[0])):
-                macd_bullish = df['MACD'].iloc[i] > df['MACD_Signal'].iloc[i]
-                macd_bearish = df['MACD'].iloc[i] < df['MACD_Signal'].iloc[i]
-            
-            # Count bullish and bearish signals
-            bullish_count = sum([ma_bullish, rsi_bullish, macd_bullish])
-            bearish_count = sum([not ma_bullish, rsi_bearish, macd_bearish])
-            
-            # Strong signals (all 3 agree)
-            if bullish_count == 3:
-                df.loc[df.index[i], 'signal'] = 'STRONG_BUY'
-            elif bearish_count == 3:
-                df.loc[df.index[i], 'signal'] = 'STRONG_SELL'
-            # Normal signals (2 out of 3 agree)
-            elif bullish_count >= 2:
-                df.loc[df.index[i], 'signal'] = 'BUY'
-            elif bearish_count >= 2:
-                df.loc[df.index[i], 'signal'] = 'SELL'
-            else:
+            try:
+                ma_short = df['MA_short'].iloc[i]
+                ma_long = df['MA_long'].iloc[i]
+                
+                if pd.isna(ma_short) or pd.isna(ma_long):
+                    df.loc[df.index[i], 'signal'] = 'HOLD'
+                    continue
+                
+                # Indicator 1: MA
+                ma_bullish = ma_short > ma_long
+                
+                # Indicator 2: RSI (با بررسی امن)
+                rsi = 50.0
+                try:
+                    rsi_val = df['RSI'].iloc[i]
+                    if pd.notna(rsi_val):
+                        rsi = rsi_val
+                except (KeyError, IndexError):
+                    pass
+                
+                rsi_bullish = rsi < 30
+                rsi_bearish = rsi > 70
+                
+                # Indicator 3: MACD (با بررسی امن)
+                macd_bullish = False
+                macd_bearish = False
+                try:
+                    macd_val = df['MACD'].iloc[i]
+                    signal_val = df['MACD_Signal'].iloc[i]
+                    if pd.notna(macd_val) and pd.notna(signal_val):
+                        macd_bullish = macd_val > signal_val
+                        macd_bearish = macd_val < signal_val
+                except (KeyError, IndexError):
+                    pass
+                
+                # Count signals
+                bullish_count = sum([ma_bullish, rsi_bullish, macd_bullish])
+                bearish_count = sum([not ma_bullish, rsi_bearish, macd_bearish])
+                
+                # Generate signal
+                if bullish_count == 3:
+                    df.loc[df.index[i], 'signal'] = 'STRONG_BUY'
+                elif bearish_count == 3:
+                    df.loc[df.index[i], 'signal'] = 'STRONG_SELL'
+                elif bullish_count >= 2:
+                    df.loc[df.index[i], 'signal'] = 'BUY'
+                elif bearish_count >= 2:
+                    df.loc[df.index[i], 'signal'] = 'SELL'
+                else:
+                    df.loc[df.index[i], 'signal'] = 'HOLD'
+                    
+            except (IndexError, KeyError):
                 df.loc[df.index[i], 'signal'] = 'HOLD'
         
         return df
     
     def calculate_confidence(self, df: pd.DataFrame) -> int:
-        """
-        Calculates confidence level for the latest signal.
-        
-        Args:
-            df: DataFrame with signal and indicator columns
-            
-        Returns:
-            Confidence percentage (50-95)
-        """
+        """Calculates confidence level for the latest signal."""
         if df.empty or len(df) < 2:
             return 50
         
         latest = df.iloc[-1]
-        
-        # Base confidence
         confidence = 50
         
-        # Factor 1: Trend strength (MA difference)
-        if pd.notna(latest.get('MA_short')) and pd.notna(latest.get('MA_long')):
-            ma_diff = abs(latest['MA_short'] - latest['MA_long']) / latest['MA_long'] * 100
-            confidence += min(15, int(ma_diff * 2))
+        # Factor 1: MA trend strength
+        try:
+            ma_short = latest.get('MA_short')
+            ma_long = latest.get('MA_long')
+            if pd.notna(ma_short) and pd.notna(ma_long) and ma_long != 0:
+                ma_diff = abs(ma_short - ma_long) / ma_long * 100
+                confidence += min(15, int(ma_diff * 2))
+        except:
+            pass
         
         # Factor 2: RSI extremity
-        if pd.notna(latest.get('RSI')):
-            rsi = latest['RSI']
-            if rsi < 30 or rsi > 70:
-                confidence += 15  # Extreme RSI = higher confidence
-            elif rsi < 40 or rsi > 60:
-                confidence += 10
+        try:
+            rsi = latest.get('RSI')
+            if pd.notna(rsi):
+                if rsi < 30 or rsi > 70:
+                    confidence += 15
+                elif rsi < 40 or rsi > 60:
+                    confidence += 10
+        except:
+            pass
         
         # Factor 3: MACD strength
-        if pd.notna(latest.get('MACD_Histogram')):
-            histogram = abs(latest['MACD_Histogram'])
-            if histogram > 0:
-                confidence += min(10, int(histogram * 100))
+        try:
+            histogram = latest.get('MACD_Histogram')
+            if pd.notna(histogram) and abs(histogram) > 0:
+                confidence += min(10, int(abs(histogram) * 100))
+        except:
+            pass
         
-        # Factor 4: Crossover (recent signal = higher confidence)
-        if latest.get('MA_crossover', False):
-            confidence += 10
+        # Factor 4: Crossover
+        try:
+            if latest.get('MA_crossover', False):
+                confidence += 10
+        except:
+            pass
         
         return min(95, max(50, confidence))
     
     def get_latest_signal(self, df: pd.DataFrame) -> dict:
-        """
-        Gets the most recent trading signal with all indicators.
-        
-        Args:
-            df: DataFrame with signal column
-            
-        Returns:
-            Dictionary with latest signal info
-        """
+        """Gets the most recent trading signal with all indicators."""
         if df.empty:
             return {
                 'signal': 'NO_DATA',
@@ -258,65 +247,68 @@ class CryptoAnalyzer:
                 'rsi': None,
                 'macd': None,
                 'macd_signal': None,
+                'macd_histogram': None,
                 'confidence': 50
             }
         
         latest = df.iloc[-1]
         
-        # Calculate trend based on last 7 days
-        if len(df) >= 7:
-            price_7d_ago = df['price'].iloc[-7]
-            price_now = df['price'].iloc[-1]
-            trend_change = (price_now - price_7d_ago) / price_7d_ago * 100
-            
-            if trend_change > 2:
-                trend = 'STRONG_UP'
-            elif trend_change > 0:
-                trend = 'UP'
-            elif trend_change > -2:
-                trend = 'DOWN'
-            else:
-                trend = 'STRONG_DOWN'
-        else:
-            trend = 'UNKNOWN'
+        # Calculate trend
+        trend = 'UNKNOWN'
+        try:
+            if len(df) >= 7:
+                price_7d_ago = df['price'].iloc[-7]
+                price_now = df['price'].iloc[-1]
+                if price_7d_ago != 0:
+                    trend_change = (price_now - price_7d_ago) / price_7d_ago * 100
+                    
+                    if trend_change > 2:
+                        trend = 'STRONG_UP'
+                    elif trend_change > 0:
+                        trend = 'UP'
+                    elif trend_change > -2:
+                        trend = 'DOWN'
+                    else:
+                        trend = 'STRONG_DOWN'
+        except:
+            pass
         
-        # Calculate confidence
         confidence = self.calculate_confidence(df)
         
+        # ✅ استخراج امن مقادیر
+        def safe_get(col):
+            try:
+                val = latest.get(col)
+                return val if pd.notna(val) else None
+            except:
+                return None
+        
         return {
-            'signal': latest['signal'],
-            'price': latest['price'],
-            'date': latest['date'],
+            'signal': latest.get('signal', 'HOLD'),
+            'price': safe_get('price'),
+            'date': safe_get('date'),
             'trend': trend,
-            'rsi': latest.get('RSI'),
-            'ma_short': latest.get('MA_short'),
-            'ma_long': latest.get('MA_long'),
-            'macd': latest.get('MACD'),
-            'macd_signal': latest.get('MACD_Signal'),
-            'macd_histogram': latest.get('MACD_Histogram'),
+            'rsi': safe_get('RSI'),
+            'ma_short': safe_get('MA_short'),
+            'ma_long': safe_get('MA_long'),
+            'macd': safe_get('MACD'),
+            'macd_signal': safe_get('MACD_Signal'),
+            'macd_histogram': safe_get('MACD_Histogram'),
             'confidence': confidence
         }
     
     def analyze(self, df: pd.DataFrame) -> Tuple[pd.DataFrame, dict]:
-        """
-        Complete analysis pipeline.
-        
-        Args:
-            df: Raw price DataFrame
-            
-        Returns:
-            Tuple of (analyzed DataFrame, latest signal dict)
-        """
+        """Complete analysis pipeline."""
         if df.empty:
             return df, {'signal': 'NO_DATA'}
         
-        # Step 1: Calculate moving averages
+        # Step 1: Moving averages
         df = self.calculate_moving_averages(df)
         
-        # Step 2: Calculate RSI
+        # Step 2: RSI
         df = self.calculate_rsi(df)
         
-        # Step 3: Calculate MACD
+        # Step 3: MACD
         df = self.calculate_macd(df)
         
         # Step 4: Generate signals
@@ -330,7 +322,11 @@ class CryptoAnalyzer:
 
 # Quick test
 if __name__ == "__main__":
-    # Create sample data for testing
+    print("=" * 60)
+    print("Testing CryptoAnalyzer with MACD")
+    print("=" * 60)
+    
+    # Create sample data
     dates = pd.date_range(start='2026-01-01', periods=40, freq='D')
     prices = np.random.uniform(40000, 50000, 40)
     
@@ -342,7 +338,13 @@ if __name__ == "__main__":
     analyzer = CryptoAnalyzer(short_window=7, long_window=14, rsi_period=14)
     analyzed_df, signal = analyzer.analyze(sample_df)
     
-    print("Latest Signal:")
-    print(signal)
+    print("\nLatest Signal:")
+    for key, value in signal.items():
+        print(f"  {key}: {value}")
+    
     print("\nLast 5 records:")
-    print(analyzed_df[['date', 'price', 'MA_short', 'MA_long', 'RSI', 'MACD', 'MACD_Signal', 'signal']].tail())
+    cols = ['date', 'price', 'MA_short', 'MA_long', 'RSI', 'MACD', 'signal']
+    available_cols = [c for c in cols if c in analyzed_df.columns]
+    print(analyzed_df[available_cols].tail())
+    
+    print("\n✅ Test completed successfully!")
