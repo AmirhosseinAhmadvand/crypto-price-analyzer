@@ -1,11 +1,11 @@
 """
 Module for analyzing cryptocurrency price trends.
-Uses Moving Average, RSI, and Crossover Logic for trading signals.
+Uses Moving Average, RSI, and MACD for professional trading signals.
 """
 
 import pandas as pd
 import numpy as np
-from typing import Optional, Tuple
+from typing import Tuple
 
 
 class CryptoAnalyzer:
@@ -76,19 +76,62 @@ class CryptoAnalyzer:
         
         return df
     
-    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+    def calculate_macd(self, df: pd.DataFrame) -> pd.DataFrame:
         """
-        Generates trading signals based on MA crossover + RSI.
+        Calculates MACD (Moving Average Convergence Divergence).
         
-        Signal Logic:
-        - STRONG BUY: MA crossover (short > long) AND RSI < 30
-        - BUY: MA crossover (short > long) OR RSI < 30
-        - STRONG SELL: MA crossover (short < long) AND RSI > 70
-        - SELL: MA crossover (short < long) OR RSI > 70
-        - HOLD: No clear signal
+        MACD Logic:
+        - MACD Line = EMA(12) - EMA(26)
+        - Signal Line = EMA(9) of MACD Line
+        - Histogram = MACD Line - Signal Line
+        
+        Signal:
+        - MACD > Signal: Bullish
+        - MACD < Signal: Bearish
+        - Crossover: Strong signal
         
         Args:
-            df: DataFrame with MA and RSI columns
+            df: DataFrame with 'price' column
+            
+        Returns:
+            DataFrame with added MACD columns
+        """
+        if df.empty or len(df) < 26:
+            df['MACD'] = np.nan
+            df['MACD_Signal'] = np.nan
+            df['MACD_Histogram'] = np.nan
+            return df
+        
+        df = df.copy()
+        
+        # Calculate EMAs
+        ema_12 = df['price'].ewm(span=12, adjust=False).mean()
+        ema_26 = df['price'].ewm(span=26, adjust=False).mean()
+        
+        # MACD Line
+        df['MACD'] = ema_12 - ema_26
+        
+        # Signal Line (9-period EMA of MACD)
+        df['MACD_Signal'] = df['MACD'].ewm(span=9, adjust=False).mean()
+        
+        # Histogram
+        df['MACD_Histogram'] = df['MACD'] - df['MACD_Signal']
+        
+        return df
+    
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Generates trading signals based on MA crossover + RSI + MACD.
+        
+        Signal Logic (3 indicators):
+        - STRONG_BUY: All 3 bullish (MA + RSI<30 + MACD)
+        - STRONG_SELL: All 3 bearish (MA + RSI>70 + MACD)
+        - BUY: 2 out of 3 bullish
+        - SELL: 2 out of 3 bearish
+        - HOLD: Mixed signals
+        
+        Args:
+            df: DataFrame with MA, RSI, and MACD columns
             
         Returns:
             DataFrame with added 'signal' column
@@ -112,25 +155,41 @@ class CryptoAnalyzer:
                      df['MA_short'].iloc[i] < df['MA_long'].iloc[i]:
                     df.loc[df.index[i], 'MA_crossover'] = True
         
-        # Generate signals based on crossover + RSI
+        # Generate signals based on 3 indicators
         for i in range(len(df)):
             if pd.isna(df['MA_short'].iloc[i]) or pd.isna(df['MA_long'].iloc[i]):
                 df.loc[df.index[i], 'signal'] = 'HOLD'
                 continue
             
+            # Indicator 1: MA
             ma_bullish = df['MA_short'].iloc[i] > df['MA_long'].iloc[i]
-            rsi = df['RSI'].iloc[i] if pd.notna(df['RSI'].iloc[i]) else 50
-            crossover = df['MA_crossover'].iloc[i]
             
-            # Strong signals (both indicators agree)
-            if ma_bullish and rsi < 30:
+            # Indicator 2: RSI
+            rsi = df['RSI'].iloc[i] if pd.notna(df['RSI'].iloc[i]) else 50
+            rsi_bullish = rsi < 30
+            rsi_bearish = rsi > 70
+            
+            # Indicator 3: MACD
+            macd_bullish = False
+            macd_bearish = False
+            if pd.notna(df.get('MACD', pd.Series([np.nan])[0])) and \
+               pd.notna(df.get('MACD_Signal', pd.Series([np.nan])[0])):
+                macd_bullish = df['MACD'].iloc[i] > df['MACD_Signal'].iloc[i]
+                macd_bearish = df['MACD'].iloc[i] < df['MACD_Signal'].iloc[i]
+            
+            # Count bullish and bearish signals
+            bullish_count = sum([ma_bullish, rsi_bullish, macd_bullish])
+            bearish_count = sum([not ma_bullish, rsi_bearish, macd_bearish])
+            
+            # Strong signals (all 3 agree)
+            if bullish_count == 3:
                 df.loc[df.index[i], 'signal'] = 'STRONG_BUY'
-            elif not ma_bullish and rsi > 70:
+            elif bearish_count == 3:
                 df.loc[df.index[i], 'signal'] = 'STRONG_SELL'
-            # Normal signals (one indicator)
-            elif ma_bullish or rsi < 30:
+            # Normal signals (2 out of 3 agree)
+            elif bullish_count >= 2:
                 df.loc[df.index[i], 'signal'] = 'BUY'
-            elif not ma_bullish or rsi > 70:
+            elif bearish_count >= 2:
                 df.loc[df.index[i], 'signal'] = 'SELL'
             else:
                 df.loc[df.index[i], 'signal'] = 'HOLD'
@@ -158,7 +217,7 @@ class CryptoAnalyzer:
         # Factor 1: Trend strength (MA difference)
         if pd.notna(latest.get('MA_short')) and pd.notna(latest.get('MA_long')):
             ma_diff = abs(latest['MA_short'] - latest['MA_long']) / latest['MA_long'] * 100
-            confidence += min(20, int(ma_diff * 2))
+            confidence += min(15, int(ma_diff * 2))
         
         # Factor 2: RSI extremity
         if pd.notna(latest.get('RSI')):
@@ -168,7 +227,13 @@ class CryptoAnalyzer:
             elif rsi < 40 or rsi > 60:
                 confidence += 10
         
-        # Factor 3: Crossover (recent signal = higher confidence)
+        # Factor 3: MACD strength
+        if pd.notna(latest.get('MACD_Histogram')):
+            histogram = abs(latest['MACD_Histogram'])
+            if histogram > 0:
+                confidence += min(10, int(histogram * 100))
+        
+        # Factor 4: Crossover (recent signal = higher confidence)
         if latest.get('MA_crossover', False):
             confidence += 10
         
@@ -191,6 +256,8 @@ class CryptoAnalyzer:
                 'date': None,
                 'trend': 'UNKNOWN',
                 'rsi': None,
+                'macd': None,
+                'macd_signal': None,
                 'confidence': 50
             }
         
@@ -224,6 +291,9 @@ class CryptoAnalyzer:
             'rsi': latest.get('RSI'),
             'ma_short': latest.get('MA_short'),
             'ma_long': latest.get('MA_long'),
+            'macd': latest.get('MACD'),
+            'macd_signal': latest.get('MACD_Signal'),
+            'macd_histogram': latest.get('MACD_Histogram'),
             'confidence': confidence
         }
     
@@ -246,10 +316,13 @@ class CryptoAnalyzer:
         # Step 2: Calculate RSI
         df = self.calculate_rsi(df)
         
-        # Step 3: Generate signals
+        # Step 3: Calculate MACD
+        df = self.calculate_macd(df)
+        
+        # Step 4: Generate signals
         df = self.generate_signals(df)
         
-        # Step 4: Get latest signal
+        # Step 5: Get latest signal
         latest_signal = self.get_latest_signal(df)
         
         return df, latest_signal
@@ -272,4 +345,4 @@ if __name__ == "__main__":
     print("Latest Signal:")
     print(signal)
     print("\nLast 5 records:")
-    print(analyzed_df[['date', 'price', 'MA_short', 'MA_long', 'RSI', 'signal']].tail())
+    print(analyzed_df[['date', 'price', 'MA_short', 'MA_long', 'RSI', 'MACD', 'MACD_Signal', 'signal']].tail())
