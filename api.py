@@ -1,4 +1,3 @@
-
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 import uvicorn
@@ -242,11 +241,17 @@ HTML_CONTENT = """
                 </div>
             </div>
 
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+            <!-- Trading Signals Grid -->
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
                 <div class="glass-card rounded-2xl p-8 text-center stat-card">
                     <h3 class="text-gray-400 text-sm uppercase mb-4">Trading Signal (English)</h3>
                     <p id="signalEn" class="text-4xl font-bold text-white mb-2">--</p>
                     <p id="confidenceEn" class="text-lg text-gray-400 mt-3">--</p>
+                </div>
+                <div class="glass-card rounded-2xl p-8 text-center stat-card">
+                    <h3 class="text-gray-400 text-sm uppercase mb-4">RSI (14)</h3>
+                    <p id="rsiValue" class="text-4xl font-bold text-purple-400 mb-2">--</p>
+                    <p id="rsiStatus" class="text-lg text-gray-400 mt-3">--</p>
                 </div>
                 <div class="glass-card rounded-2xl p-8 text-center stat-card" dir="rtl">
                     <h3 class="text-gray-400 text-sm uppercase mb-4">سیگنال معاملاتی (فارسی)</h3>
@@ -364,15 +369,35 @@ HTML_CONTENT = """
                     document.getElementById('confidenceEn').innerText = `Confidence: ${data.confidence}%`;
                     document.getElementById('confidenceFa').innerText = `اطمینان: ${data.confidence}%`;
                     
-                    const signalClass = data.signal === 'BUY' ? 'text-green-400 glow-green' : 
-                                       data.signal === 'SELL' ? 'text-red-400 glow-red' : 'text-yellow-400';
+                    const signalClass = data.signal === 'STRONG_BUY' || data.signal === 'BUY' ? 'text-green-400 glow-green' : 
+                                       data.signal === 'STRONG_SELL' || data.signal === 'SELL' ? 'text-red-400 glow-red' : 'text-yellow-400';
                     document.getElementById('signalEn').className = `text-4xl font-bold mb-2 ${signalClass}`;
                     document.getElementById('signalFa').className = `text-4xl font-bold mb-2 ${signalClass}`;
+                    
+                    // ✅ نمایش RSI
+                    if (data.rsi) {
+                        document.getElementById('rsiValue').innerText = data.rsi.toFixed(2);
+                        
+                        let rsiStatus = '';
+                        let rsiColor = '';
+                        if (data.rsi < 30) {
+                            rsiStatus = 'Oversold (اشباع فروش)';
+                            rsiColor = 'text-green-400';
+                        } else if (data.rsi > 70) {
+                            rsiStatus = 'Overbought (اشباع خرید)';
+                            rsiColor = 'text-red-400';
+                        } else {
+                            rsiStatus = 'Neutral (خنثی)';
+                            rsiColor = 'text-yellow-400';
+                        }
+                        
+                        document.getElementById('rsiStatus').innerText = rsiStatus;
+                        document.getElementById('rsiValue').className = `text-4xl font-bold mb-2 ${rsiColor}`;
+                    }
                 }
             } catch (error) { console.error("Failed to load chart:", error); }
         }
 
-        // ✅ فقط نمودار Line نمایش داده می‌شود
         function updateChart(chartData) {
             const container = document.getElementById('chart-container');
             container.innerHTML = '';
@@ -513,6 +538,11 @@ async def get_chart_data(symbol: str, days: int = 7):
         if df.empty or len(df) < days * 24:
             df = generate_sample_data(symbol, days)
         
+        # ✅ استفاده از analyzer جدید با RSI
+        analyzer = CryptoAnalyzer(short_window=7, long_window=14, rsi_period=14)
+        analyzed_df, signal = analyzer.analyze(df)
+        
+        # ✅ ساخت chart data
         chart_data = []
         for i, row in df.iterrows():
             price = row['price']
@@ -523,27 +553,29 @@ async def get_chart_data(symbol: str, days: int = 7):
             high_price = max(open_price, close_price) + random.uniform(0, volatility * 0.5)
             low_price = min(open_price, close_price) - random.uniform(0, volatility * 0.5)
             
-            chart_data.append({"time": timestamp, "open": round(open_price, 2), "high": round(high_price, 2), "low": round(low_price, 2), "close": round(close_price, 2)})
+            chart_data.append({
+                "time": timestamp, 
+                "open": round(open_price, 2), 
+                "high": round(high_price, 2), 
+                "low": round(low_price, 2), 
+                "close": round(close_price, 2)
+            })
         
         recent_data = df.tail(24) if len(df) >= 24 else df
-        analyzer = CryptoAnalyzer(short_window=7, long_window=14)
-        analyzed_df, signal = analyzer.analyze(df)
         
-        confidence = 50
-        if len(df) >= 14:
-            ma_short = df['price'].rolling(window=7).mean().iloc[-1]
-            ma_long = df['price'].rolling(window=14).mean().iloc[-1]
-            trend_strength = abs(ma_short - ma_long) / ma_long * 100
-            confidence = min(95, max(50, int(trend_strength * 5 + 50)))
-        
+        # ✅ استفاده از signal جدید (با RSI و confidence واقعی)
         return {
-            "status": "success", "symbol": symbol.upper(),
+            "status": "success", 
+            "symbol": symbol.upper(),
             "chart_data": chart_data,
-            "high_24h": recent_data['price'].max(), "low_24h": recent_data['price'].min(),
+            "high_24h": recent_data['price'].max(), 
+            "low_24h": recent_data['price'].min(),
             "signal": signal.get("signal"),
             "recommendation_fa": get_persian_recommendation(signal.get("signal")),
             "recommendation_en": get_english_recommendation(signal.get("signal")),
-            "confidence": confidence
+            "confidence": signal.get("confidence", 50),
+            "rsi": round(signal.get("rsi", 0), 2) if signal.get("rsi") else None,
+            "trend": signal.get("trend", "UNKNOWN")
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -571,12 +603,16 @@ async def get_live_price(symbol: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 def get_persian_recommendation(signal: str) -> str:
+    if signal == "STRONG_BUY": return "🟢🟢 سیگنال خرید قوی (صعودی)"
     if signal == "BUY": return "🟢 زمان خرید است (صعودی)"
+    if signal == "STRONG_SELL": return "🔴🔴 سیگنال فروش قوی (نزولی)"
     if signal == "SELL": return "🔴 زمان فروش است (نزولی)"
     return "🟡 صبر کنید (خنثی)"
 
 def get_english_recommendation(signal: str) -> str:
+    if signal == "STRONG_BUY": return "🟢🟢 Strong Buy Signal (Bullish)"
     if signal == "BUY": return "🟢 Buy Signal (Bullish)"
+    if signal == "STRONG_SELL": return "🔴🔴 Strong Sell Signal (Bearish)"
     if signal == "SELL": return "🔴 Sell Signal (Bearish)"
     return "🟡 Hold (Neutral)"
 
